@@ -28,7 +28,7 @@ def build(directory, rtc):
         '-frames:v', '1', '-c:v', 'libx264', '-profile:v', 'baseline', '-tune', 'zerolatency',
         '-g', '1', '-f', 'h264', 'frame.h264')
     (directory / 'main.swift').write_text('print(StreamMonitor.script)\n')
-    run('swiftc', VIEWER / 'Sources/CokacRemoteViewer/StreamMonitor.swift', 'main.swift', '-o', 'monitor')
+    run('swiftc', VIEWER / 'Sources/TailRemoteViewer/StreamMonitor.swift', 'main.swift', '-o', 'monitor')
     return subprocess.check_output([directory / 'monitor'], text=True)
 
 

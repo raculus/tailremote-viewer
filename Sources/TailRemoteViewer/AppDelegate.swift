@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var healthTimer: Timer?
     private var lastHealthTick = ProcessInfo.processInfo.systemUptime
     private var signalSources: [DispatchSourceSignal] = []
+    private var permissionGateWorkItem: DispatchWorkItem?
     /// The sheet that stands in the way until Accessibility is granted.
     private var permissionAlert: NSAlert?
     /// The first connection (or the connect prompt) has been started.
@@ -16,6 +17,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.start()
         let info = Bundle.main.infoDictionary
         Log.write("launch \(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?")) macOS \(ProcessInfo.processInfo.operatingSystemVersionString) path=\(Bundle.main.bundlePath) accessibility=\(AXIsProcessTrusted())")
+        Log.write(
+            "language startup: selected=\(AppLanguage.current) saved=\(UserDefaults.standard.string(forKey: "appLanguage") ?? "none") " +
+            "AppleLanguages=\(UserDefaults.standard.array(forKey: "AppleLanguages") ?? []) localePreferred=\(Locale.preferredLanguages)"
+        )
         let capture = KeyCapture.shared
         capture.restoreLeftovers()
         CrashGuard.install()
@@ -24,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let viewer = ViewerController()
         self.viewer = viewer
+        viewer.onLanguageChange = { [weak self] code in
+            self?.applyLanguage(code)
+        }
         capture.onForward = { [weak viewer] script in viewer?.evaluate(script) }
         capture.onNativePaste = { [weak viewer] in viewer?.pasteFromLocalClipboard() }
         capture.onRelease = { NSApp.hide(nil) }
@@ -35,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(self, selector: #selector(appDidResignActive(_:)),
                            name: NSApplication.didResignActiveNotification, object: nil)
 
-        _ = capture.installTapIfPossible(prompt: true)
+        _ = capture.installTapIfPossible(prompt: false)
         capture.installLocalMonitor()
         healthTimer = Timer.scheduledTimer(timeInterval: 1.0, target: self, selector: #selector(healthTick(_:)),
                                            userInfo: nil, repeats: true)
@@ -56,28 +64,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func beginWhenPermitted() {
         guard !startedConnecting else { return }
         guard KeyCapture.shared.tapInstalled else {
-            showPermissionGate()
+            if !KeyCapture.shared.accessibilityTrusted {
+                schedulePermissionGate()
+            }
             return
         }
         startedConnecting = true
         Log.write("keyboard capture available, connecting")
         if let url = launchURL() {
             viewer?.load(url)
-        } else {
-            viewer?.promptConnect()
         }
     }
 
+    private func schedulePermissionGate() {
+        guard permissionGateWorkItem == nil else { return }
+        Log.write("permission gate deferred while Accessibility status settles")
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.permissionGateWorkItem = nil
+            let capture = KeyCapture.shared
+            guard !self.startedConnecting, !capture.tapInstalled, !capture.accessibilityTrusted else {
+                return
+            }
+            self.showPermissionGate()
+        }
+        permissionGateWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: workItem)
+    }
+
     private func showPermissionGate() {
-        guard permissionAlert == nil, !KeyCapture.shared.tapInstalled, let window = viewer?.window else { return }
+        let capture = KeyCapture.shared
+        guard permissionAlert == nil, !capture.tapInstalled, !capture.accessibilityTrusted,
+              let window = viewer?.window else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "손쉬운 사용 권한이 필요합니다"
-        alert.informativeText = "이 앱은 모든 키를 원격 컴퓨터로 보내기 위해 손쉬운 사용 권한을 사용합니다. "
-            + "권한이 없으면 호스트에 연결하지 않습니다.\n\n"
-            + "시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 “CokacRemote Viewer”를 켜면 자동으로 계속됩니다."
-        alert.addButton(withTitle: "시스템 설정 열기")
-        alert.addButton(withTitle: "종료")
+        alert.messageText = L10n.permissionTitle
+        alert.informativeText = L10n.permissionMessage
+        alert.addButton(withTitle: L10n.openSystemSettings)
+        alert.addButton(withTitle: L10n.quit)
         permissionAlert = alert
         Log.write("permission gate shown: not connecting without Accessibility")
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -86,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if KeyCapture.shared.tapInstalled {
                 // Granted meanwhile: the health timer closed the sheet.
                 self.beginWhenPermitted()
+            } else if KeyCapture.shared.accessibilityTrusted {
+                Log.write("accessibility granted but keyboard event tap is unavailable")
+                self.refreshCaptureUI()
             } else if response == .alertFirstButtonReturn {
                 self.openAccessibilitySettings(nil)
                 // Stay in the way while the user is in System Settings.
@@ -137,6 +164,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 beginWhenPermitted()
             }
+        } else if !capture.tapInstalled && capture.accessibilityTrusted {
+            if permissionAlert != nil {
+                dismissPermissionGate()
+            }
+            refreshCaptureUI()
         }
     }
 
@@ -165,6 +197,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewer?.reload()
     }
 
+    @objc private func disconnect(_ sender: Any?) {
+        viewer?.disconnect()
+    }
+
     @objc private func refreshVideo(_ sender: Any?) {
         Log.write("manual video refresh requested")
         viewer?.evaluate("window.dispatchEvent(new Event('trv-refresh-video'))")
@@ -182,7 +218,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let url = ViewerController.normalize(arg) { return url }
         }
-        if let last = RecentHosts.list.first { return URL(string: last) }
         return nil
     }
 
@@ -200,58 +235,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func selectLanguage(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        applyLanguage(code)
+    }
+
+    private func applyLanguage(_ code: String) {
+        AppLanguage.set(code)
+        buildMenu()
+        refreshCaptureUI()
+        viewer?.refreshLauncherLanguage()
+    }
+
     private func buildMenu() {
         let mainMenu = NSMenu()
 
-        let appMenu = NSMenu(title: "CokacRemote Viewer")
-        appMenu.addItem(withTitle: "CokacRemote Viewer 정보",
+        let appMenu = NSMenu(title: "TailRemote Viewer")
+        appMenu.addItem(withTitle: L10n.aboutApp,
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        let chordInfo = NSMenuItem(title: "Mac으로 돌아가기: \(KeyCapture.releaseChordLabel)", action: nil, keyEquivalent: "")
+        let chordInfo = NSMenuItem(title: L10n.returnToMac(KeyCapture.releaseChordLabel), action: nil, keyEquivalent: "")
         chordInfo.isEnabled = false
         appMenu.addItem(chordInfo)
-        let accessibility = NSMenuItem(title: "손쉬운 사용 권한 허용…",
+        let accessibility = NSMenuItem(title: L10n.grantAccessibility,
                                        action: #selector(openAccessibilitySettings(_:)), keyEquivalent: "")
         accessibility.target = self
         appMenu.addItem(accessibility)
         accessibilityItem = accessibility
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "CokacRemote Viewer 가리기", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: L10n.hideApp, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "CokacRemote Viewer 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L10n.quitApp, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         addSubmenu(appMenu, to: mainMenu)
 
-        let connectionMenu = NSMenu(title: "연결")
-        let connectItem = NSMenuItem(title: "호스트에 연결…", action: #selector(connect(_:)), keyEquivalent: "o")
+        let connectionMenu = NSMenu(title: L10n.menuConnection)
+        let connectItem = NSMenuItem(title: L10n.connectToHostMenu, action: #selector(connect(_:)), keyEquivalent: "o")
         connectItem.keyEquivalentModifierMask = [.command, .shift]
         connectItem.target = self
         connectionMenu.addItem(connectItem)
-        let reloadItem = NSMenuItem(title: "새로고침", action: #selector(reload(_:)), keyEquivalent: "r")
+        connectionMenu.addItem(withTitle: L10n.disconnectMenu,
+                               action: #selector(disconnect(_:)), keyEquivalent: "").target = self
+        let reloadItem = NSMenuItem(title: L10n.reload, action: #selector(reload(_:)), keyEquivalent: "r")
         reloadItem.keyEquivalentModifierMask = [.command, .shift]
         reloadItem.target = self
         connectionMenu.addItem(reloadItem)
         addSubmenu(connectionMenu, to: mainMenu)
 
         // Needed for typing in local dialogs (connect sheet) and the page's own forms.
-        let editMenu = NSMenu(title: "편집")
-        editMenu.addItem(withTitle: "실행 취소", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "실행 복귀", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L10n.menuEdit)
+        editMenu.addItem(withTitle: L10n.undo, action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L10n.redo, action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "오려두기", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "복사하기", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "붙여넣기", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "모두 선택", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.cut, action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.copy, action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.paste, action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.selectAll, action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         addSubmenu(editMenu, to: mainMenu)
 
-        let viewMenu = NSMenu(title: "보기")
-        viewMenu.addItem(withTitle: "영상 다시 표시", action: #selector(refreshVideo(_:)), keyEquivalent: "").target = self
-        let fullScreen = NSMenuItem(title: "전체 화면", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        let viewMenu = NSMenu(title: L10n.menuView)
+        viewMenu.addItem(withTitle: L10n.refreshVideo, action: #selector(refreshVideo(_:)), keyEquivalent: "").target = self
+        let fullScreen = NSMenuItem(title: L10n.fullScreen, action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]
         viewMenu.addItem(fullScreen)
         addSubmenu(viewMenu, to: mainMenu)
 
-        let windowMenu = NSMenu(title: "윈도우")
-        windowMenu.addItem(withTitle: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let languageMenu = NSMenu(title: L10n.menuLanguage)
+        let systemLanguage = NSMenuItem(title: L10n.systemDefaultLanguage,
+                                        action: #selector(selectLanguage(_:)), keyEquivalent: "")
+        systemLanguage.target = self
+        systemLanguage.representedObject = AppLanguage.systemCode
+        systemLanguage.state = AppLanguage.savedLanguage == nil ? .on : .off
+        languageMenu.addItem(systemLanguage)
+        languageMenu.addItem(.separator())
+        for option in AppLanguage.available {
+            let item = NSMenuItem(title: option.name, action: #selector(selectLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.code
+            item.state = AppLanguage.savedLanguage.map { $0 == option.code } == true ? .on : .off
+            languageMenu.addItem(item)
+        }
+        addSubmenu(languageMenu, to: mainMenu)
+
+        let windowMenu = NSMenu(title: L10n.menuWindow)
+        windowMenu.addItem(withTitle: L10n.minimize, action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         addSubmenu(windowMenu, to: mainMenu)
         NSApp.windowsMenu = windowMenu
 
@@ -284,5 +350,10 @@ enum RecentHosts {
         var hosts = list.filter { $0 != origin }
         hosts.insert(origin, at: 0)
         UserDefaults.standard.set(Array(hosts.prefix(8)), forKey: key)
+    }
+
+    static func remove(_ origin: String) {
+        let hosts = list.filter { $0 != origin }
+        UserDefaults.standard.set(hosts, forKey: key)
     }
 }

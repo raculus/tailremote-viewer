@@ -1,0 +1,4 @@
+module TailRemoteCore {
+    header "tailremote_core.h"
+    export *
+}

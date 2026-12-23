@@ -2,13 +2,19 @@
 import PackageDescription
 
 let package = Package(
-    name: "CokacRemoteViewer",
+    name: "TailRemoteViewer",
     platforms: [.macOS(.v13)],
     targets: [
+        .systemLibrary(
+            name: "TailRemoteCore",
+            path: "core/include"
+        ),
         .executableTarget(
-            name: "CokacRemoteViewer",
-            path: "Sources/CokacRemoteViewer",
+            name: "TailRemoteViewer",
+            dependencies: ["TailRemoteCore"],
+            path: "Sources/TailRemoteViewer",
             linkerSettings: [
+                .linkedLibrary("tailremote_core"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("WebKit"),
                 .linkedFramework("ApplicationServices"),
@@ -16,8 +22,8 @@ let package = Package(
             ]
         ),
         .testTarget(
-            name: "CokacRemoteViewerTests",
-            dependencies: ["CokacRemoteViewer"],
+            name: "TailRemoteViewerTests",
+            dependencies: ["TailRemoteViewer"],
             path: "Tests/KeyRouterTests"
         ),
     ]

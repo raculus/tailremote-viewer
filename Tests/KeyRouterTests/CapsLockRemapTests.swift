@@ -1,5 +1,5 @@
 import XCTest
-@testable import CokacRemoteViewer
+@testable import TailRemoteViewer
 
 /// Uses a stand-in for hidutil that keeps the mapping in a file.
 final class CapsLockRemapTests: XCTestCase {

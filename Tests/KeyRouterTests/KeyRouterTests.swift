@@ -1,5 +1,5 @@
 import XCTest
-@testable import CokacRemoteViewer
+@testable import TailRemoteViewer
 
 /// Run on a Mac with `swift test`.
 final class KeyRouterTests: XCTestCase {
@@ -59,7 +59,7 @@ final class KeyRouterTests: XCTestCase {
         let up = router.route(.keyUp(keyCode: tab), flags: noModifiers)
         XCTAssertTrue(up.consume)
         XCTAssertEqual(codes(up), ["-Tab"])
-        XCTAssertTrue(router.forwardedDown.isEmpty)
+        XCTAssertFalse(router.isTracking(.keyUp(keyCode: tab)))
     }
 
     func testReleaseFollowsAKeyPressedWhileArmed() {

@@ -2,14 +2,22 @@ import AppKit
 import WebKit
 
 final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
+    private static let launcherSize = NSSize(width: 540, height: 420)
+    private static let launcherMinSize = NSSize(width: 460, height: 360)
+    private static let viewerSize = NSSize(width: 1440, height: 900)
+    private static let viewerMinSize = NSSize(width: 640, height: 400)
+
     let window: NSWindow
     let webView: WKWebView
     private var currentURL: URL?
+    private var launcherMode = true
+    private var lastError: String?
     private var showingError = false
     /// The host's sign-in form is on screen (reported by the page bridge).
     private var loginShowing = false
     private var fullscreenObservation: NSKeyValueObservation?
     private var lastContentProcessExit: TimeInterval?
+    var onLanguageChange: ((String) -> Void)?
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -18,15 +26,17 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.websiteDataStore = .default()
 
-        let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = NSRect(origin: .zero, size: Self.launcherSize)
         webView = WKWebView(frame: frame, configuration: config)
         window = NSWindow(contentRect: frame,
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         super.init()
 
         let bridge = PageBridge(owner: self)
+        let launcherBridge = LauncherBridge(owner: self)
         let content = config.userContentController
+        content.add(launcherBridge, name: LauncherBridge.handlerName)
         content.add(bridge, name: PageBridge.stateHandler)
         content.add(bridge, name: PageBridge.clipboardHandler)
         content.add(bridge, name: PageBridge.statsHandler)
@@ -43,18 +53,20 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
         // Safari's Web Inspector can attach only when asked for:
-        //   defaults write com.cokacdir.cokacremote.viewer WebInspector -bool YES
+        //   defaults write com.tailremote.viewer WebInspector -bool YES
         if #available(macOS 13.3, *) {
             webView.isInspectable = UserDefaults.standard.bool(forKey: "WebInspector")
         }
 
-        window.title = "CokacRemote Viewer"
+        window.title = "TailRemote Viewer"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(srgbRed: 0x1e / 255.0, green: 0x1e / 255.0, blue: 0x1e / 255.0, alpha: 1.0)
         window.contentView = webView
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.fullScreenPrimary)
-        window.center()
-        _ = window.setFrameAutosaveName("CokacRemoteViewerWindow")
+        applyLauncherWindowStyle()
+        webView.loadHTMLString(LauncherHTML.html, baseURL: nil)
 
         fullscreenObservation = webView.observe(\.fullscreenState, options: [.new]) { [weak self] webView, _ in
             Log.write("element full screen state=\(webView.fullscreenState.rawValue) (0 none, 1 entering, 2 in, 3 exiting), window=\(webView.window?.className ?? "nil") key=\(webView.window?.isKeyWindow ?? false)")
@@ -118,13 +130,103 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         updateViewerFocus()
     }
 
+    func enterLauncherMode(error: String? = nil) {
+        if window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+        }
+        launcherMode = true
+        loginShowing = false
+        lastError = error
+        KeyCapture.shared.setRemoteShowing(false)
+        applyLauncherWindowStyle()
+        webView.loadHTMLString(LauncherHTML.html, baseURL: nil)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(webView)
+        updateViewerFocus()
+    }
+
+    func refreshLauncherLanguage() {
+        guard launcherMode else { return }
+        lastError = nil
+        sendLauncherInit()
+    }
+
+    private func applyLauncherWindowStyle() {
+        _ = window.setFrameAutosaveName("")
+        window.title = "TailRemote Viewer"
+        window.subtitle = ""
+        window.styleMask.insert(.fullSizeContentView)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        window.minSize = Self.launcherMinSize
+        window.setContentSize(Self.launcherSize)
+        window.center()
+    }
+
+    private func enterViewerMode() {
+        guard launcherMode else { return }
+        launcherMode = false
+        lastError = nil
+        window.styleMask.remove(.fullSizeContentView)
+        window.titleVisibility = .visible
+        window.titlebarAppearsTransparent = false
+        window.standardWindowButton(.closeButton)?.isHidden = false
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = false
+        window.standardWindowButton(.zoomButton)?.isHidden = false
+        window.minSize = Self.viewerMinSize
+        window.setContentSize(Self.viewerSize)
+        window.center()
+        _ = window.setFrameAutosaveName("TailRemoteViewerWindow")
+    }
+
+    private func sendLauncherInit() {
+        let lang = AppLanguage.current
+        var launcherStrings: [String: Any] = [:]
+        if let json = CoreBridge.localeJSON(code: lang),
+           let data = json.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let section = obj["launcher"] as? [String: Any] {
+            launcherStrings = section
+        }
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.10"
+        let lastInput = currentURL?.absoluteString ?? RecentHosts.list.first ?? ""
+        let languages = [
+            ["code": AppLanguage.systemCode, "name": L10n.systemDefaultLanguage],
+        ] + AppLanguage.available.map { ["code": $0.code, "name": $0.name] }
+        var payload: [String: Any] = [
+            "kind": "launcherInit",
+            "version": version,
+            "lang": lang,
+            "strings": launcherStrings,
+            "languageSelection": AppLanguage.savedLanguage ?? AppLanguage.systemCode,
+            "languages": languages,
+            "recentHosts": RecentHosts.list,
+            "lastInput": lastInput,
+        ]
+        if let lastError {
+            payload["error"] = lastError
+        } else {
+            payload["error"] = NSNull()
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+              let jsonStr = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__trvLauncherInit && window.__trvLauncherInit(\(jsonStr));",
+                                   completionHandler: nil)
+    }
+
     func load(_ url: URL) {
+        enterViewerMode()
         currentURL = url
         RecentHosts.add(url)
         KeyCapture.shared.setRemoteShowing(false)
-        window.title = "CokacRemote Viewer — " + (url.host ?? url.absoluteString)
+        window.title = "TailRemote Viewer — " + (url.host ?? url.absoluteString)
         webView.load(URLRequest(url: url))
         window.makeFirstResponder(webView)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.launcherMode, !self.window.styleMask.contains(.fullScreen) else { return }
+            self.window.toggleFullScreen(nil)
+        }
     }
 
     func reload() {
@@ -157,60 +259,80 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     /// (this app switches its own off; under another app's, a global shortcut registered by
     /// a third app can still act on this Mac). The other states are not announced.
     func showCaptureState(_ status: KeyCapture.Status) {
+        guard !launcherMode else {
+            window.subtitle = ""
+            return
+        }
         switch status {
         case .needsPermission:
-            window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 권한을 켜면 연결됩니다"
+            window.subtitle = L10n.needsPermissionSubtitle
+        case .captureUnavailable:
+            window.subtitle = L10n.captureUnavailableSubtitle
         case .secureInputBlocked:
-            let holder = KeyCapture.shared.secureInputHolder ?? "다른 앱"
-            window.subtitle = "⚠︎ \(holder)이(가) 보안 입력을 켜 둠 — 이 Mac의 전역 단축키가 먼저 동작할 수 있음"
+            let holder = KeyCapture.shared.secureInputHolder ?? L10n.otherApp
+            window.subtitle = L10n.secureInputSubtitle(holder)
         case .armed, .localScreen, .released, .inactive:
             window.subtitle = ""
         }
     }
 
-    /// Accepts "my-mac.tailnet.ts.net", "my-mac.tailnet.ts.net:7443" or a full URL.
+    /// Accepts "device.tailnet.ts.net", "device.tailnet.ts.net:7443" or a full URL.
     static func normalize(_ raw: String) -> URL? {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if !text.contains("://") { text = "https://" + text }
-        guard var components = URLComponents(string: text),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              let host = components.host, !host.isEmpty else { return nil }
-        if components.port == nil && scheme == "https" { components.port = 7443 }
-        if components.path.isEmpty { components.path = "/" }
-        return components.url
+        CoreBridge.normalizeURL(raw)
     }
 
     func promptConnect() {
-        let alert = NSAlert()
-        alert.messageText = "CokacRemote 호스트에 연결"
-        alert.informativeText = "호스트 주소를 입력하세요.\n예: my-mac.your-tailnet.ts.net (포트를 생략하면 :7443)"
-        let field = NSComboBox(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
-        field.addItems(withObjectValues: RecentHosts.list)
-        field.stringValue = currentURL?.absoluteString ?? RecentHosts.list.first ?? ""
-        field.completes = true
-        alert.accessoryView = field
-        alert.addButton(withTitle: "연결")
-        alert.addButton(withTitle: "취소")
-        alert.window.initialFirstResponder = field
+        enterLauncherMode(error: nil)
+    }
 
-        KeyCapture.shared.beginSuspend("connect prompt")
-        let response = alert.runModal()
-        KeyCapture.shared.endSuspend("connect prompt")
-        guard response == .alertFirstButtonReturn else { return }
+    func disconnect() {
+        guard !launcherMode else { return }
+        enterLauncherMode(error: nil)
+    }
 
-        guard let url = Self.normalize(field.stringValue) else {
-            let error = NSAlert()
-            error.messageText = "주소를 이해하지 못했습니다"
-            error.informativeText = field.stringValue
-            KeyCapture.shared.beginSuspend("bad address alert")
-            error.runModal()
-            KeyCapture.shared.endSuspend("bad address alert")
-            promptConnect()
-            return
+    // MARK: - Launcher bridge
+
+    func handleLauncherMessage(_ message: WKScriptMessage) {
+        guard launcherMode, message.frameInfo.isMainFrame,
+              isLocalLauncherOrigin(message.frameInfo.securityOrigin),
+              let body = message.body as? [String: Any],
+              let kind = body["kind"] as? String else { return }
+        switch kind {
+        case "launcherReady":
+            sendLauncherInit()
+        case "launcherDrag":
+            if let event = NSApp.currentEvent {
+                window.performDrag(with: event)
+            }
+        case "launcherOpenLogs":
+            let dir = Log.url.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            _ = NSWorkspace.shared.open(dir)
+        case "launcherSetLanguage":
+            if let code = body["lang"] as? String {
+                onLanguageChange?(code)
+            }
+        case "launcherRemoveRecent":
+            if let origin = body["origin"] as? String {
+                RecentHosts.remove(origin)
+                sendLauncherInit()
+            }
+        case "launcherConnect":
+            let raw = (body["url"] as? String) ?? ""
+            if let url = Self.normalize(raw) {
+                load(url)
+            } else {
+                lastError = L10n.invalidAddress(raw)
+                sendLauncherInit()
+            }
+        default:
+            break
         }
-        load(url)
+    }
+
+    private func isLocalLauncherOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        let proto = origin.`protocol`.lowercased()
+        return proto.isEmpty || proto == "about" || proto == "data"
     }
 
     // MARK: - Page bridge
@@ -299,10 +421,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
 
     private func isSameOrigin(_ url: URL) -> Bool {
         guard let currentURL else { return true }
-        func port(_ u: URL) -> Int { u.port ?? (u.scheme?.lowercased() == "https" ? 443 : 80) }
-        return url.scheme?.lowercased() == currentURL.scheme?.lowercased()
-            && url.host?.lowercased() == currentURL.host?.lowercased()
-            && port(url) == port(currentURL)
+        return CoreBridge.isSameOrigin(url, currentURL)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -355,11 +474,11 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        showLoadError(error)
+        if !launcherMode { showLoadError(error) }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        showLoadError(error)
+        if !launcherMode { showLoadError(error) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -370,8 +489,8 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         guard !again else {
             // Twice in a row: ask instead of reloading in a loop.
             Log.write("web content process terminated again, not reloading")
-            showLoadError(NSError(domain: "CokacRemoteViewer", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "페이지를 표시하는 프로세스가 연달아 종료되었습니다.",
+            showLoadError(NSError(domain: "TailRemoteViewer", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: L10n.processTerminatedMessage,
             ]))
             return
         }
@@ -391,11 +510,11 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         KeyCapture.shared.setRemoteShowing(false)
 
         let alert = NSAlert()
-        alert.messageText = "호스트에 연결하지 못했습니다"
+        alert.messageText = L10n.loadErrorTitle
         alert.informativeText = (currentURL?.absoluteString ?? "") + "\n\n" + error.localizedDescription
-        alert.addButton(withTitle: "다시 시도")
-        alert.addButton(withTitle: "다른 주소…")
-        alert.addButton(withTitle: "닫기")
+        alert.addButton(withTitle: L10n.retryButton)
+        alert.addButton(withTitle: L10n.anotherAddressButton)
+        alert.addButton(withTitle: L10n.closeButton)
         KeyCapture.shared.beginSuspend("load error alert")
         let response = alert.runModal()
         KeyCapture.shared.endSuspend("load error alert")
@@ -458,8 +577,8 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let alert = NSAlert()
         alert.messageText = message
-        alert.addButton(withTitle: "확인")
-        alert.addButton(withTitle: "취소")
+        alert.addButton(withTitle: L10n.okButton)
+        alert.addButton(withTitle: L10n.cancelButton)
         KeyCapture.shared.beginSuspend("page confirm")
         alert.beginSheetModal(for: pageWindow) { response in
             KeyCapture.shared.endSuspend("page confirm")
@@ -478,6 +597,21 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
             KeyCapture.shared.endSuspend("file open panel")
             completionHandler(response == .OK ? panel.urls : nil)
         }
+    }
+}
+
+/// Messages from the built-in launcher page.
+final class LauncherBridge: NSObject, WKScriptMessageHandler {
+    static let handlerName = "trvLauncher"
+
+    weak var owner: ViewerController?
+
+    init(owner: ViewerController) {
+        self.owner = owner
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        owner?.handleLauncherMessage(message)
     }
 }
 
@@ -574,25 +708,10 @@ final class PageBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandler
     """
 
     /// Focuses the password field and reports what the page thinks about focus.
-    static let focusLoginScript = """
-    (function () {
-      var f = document.getElementById('authToken');
-      if (!f) return 'no field';
-      f.focus();
-      var a = document.activeElement, style = getComputedStyle(f);
-      return 'active=' + (a ? (a.id || a.tagName) : 'none') + ' hasFocus=' + document.hasFocus() +
-        ' disabled=' + f.disabled + ' readOnly=' + f.readOnly + ' inert=' + !!f.closest('[inert]') +
-        ' userSelect=' + style.webkitUserSelect + ' pointerEvents=' + style.pointerEvents;
-    })()
-    """
+    static var focusLoginScript: String { CoreBridge.focusLoginScript }
 
     /// Takes focus off the password field once the sign-in form is gone.
-    static let blurLoginScript = """
-    (function () {
-      var f = document.getElementById('authToken');
-      if (f && document.activeElement === f) f.blur();
-    })()
-    """
+    static var blurLoginScript: String { CoreBridge.blurLoginScript }
 
     /// Routes the page's clipboard access through the app instead of WebKit.
     ///

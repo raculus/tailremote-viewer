@@ -2,3 +2,4 @@
 .swiftpm/
 dist/
 scripts/signing.env
+target/

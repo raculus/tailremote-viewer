@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "CokacRemote Viewer.app", packages it as a signed and notarized DMG, and
+# Builds "TailRemote Viewer.app", packages it as a signed and notarized DMG, and
 # prepares the release: checksums, release notes and a git tag.
 #
 #   scripts/make-dmg.sh
@@ -45,8 +45,8 @@ cd "$(dirname "$0")/.."
 PLIST=Packaging/Info.plist
 DIST=dist
 TAG_PREFIX=v
-REPO_URL=https://github.com/kstost/cokactail-viewer
-APP_NAME="CokacRemote Viewer"
+REPO_URL=https://github.com/raculus/tailremote-viewer
+APP_NAME="TailRemote Viewer"
 
 fail() { echo "error: $*" >&2; exit 1; }
 
@@ -114,7 +114,7 @@ grep -Eq '^CodeDirectory .*\(runtime\)' <<<"$META" || fail "the app is not signe
 
 # ---- 5. DMG, notarization ----
 mkdir -p "$DIST"
-DMG="$DIST/CokacRemoteViewer-$VERSION-$ARCH.dmg"
+DMG="$DIST/TailRemoteViewer-$VERSION-$ARCH.dmg"
 STAGE="$(mktemp -d)"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
@@ -143,7 +143,7 @@ mv -f "$SUMS.tmp" "$SUMS"
 
 NOTES="$DIST/RELEASE_NOTES-$VERSION.md"
 cat > "$NOTES" <<NOTES_EOF
-# CokacRemote Viewer $VERSION
+# TailRemote Viewer $VERSION
 
 A macOS app that opens a [CokacRemote](https://github.com/kstost/cokactail) host's web
 viewer in its own window and sends every key, including system shortcuts such as
@@ -151,10 +151,10 @@ Command-Tab and Command-Space, to the remote desktop.
 
 ## Install
 
-1. Open \`$(basename "$DMG")\` and drag CokacRemote Viewer to Applications.
+1. Open \`$(basename "$DMG")\` and drag TailRemote Viewer to Applications.
 2. Start it and allow Accessibility when asked (System Settings, Privacy & Security).
    The app connects once it is allowed; it needs the permission to send every key to the host.
-3. Enter the host's address, for example \`my-mac.your-tailnet.ts.net\`, then the host's
+3. Enter the host's address, for example \`device.your-tailnet.ts.net\`, then the host's
    remote password.
 
 Requires macOS 13 or later ($ARCH), Tailscale, and a CokacRemote host to connect to.
@@ -171,7 +171,7 @@ $(cat "$SUMS")
 This release was built from tag [\`$TAG\`]($REPO_URL/tree/$TAG) (commit \`$COMMIT\`).
 That tag is the complete corresponding source of this binary, under the GNU Affero
 General Public License v3.0. The license is also inside the app, in
-\`CokacRemote Viewer.app/Contents/Resources\`.
+\`TailRemote Viewer.app/Contents/Resources\`.
 NOTES_EOF
 
 # ---- 7. Tag ----
@@ -183,8 +183,8 @@ elif [[ "$TAG_EXISTS" == "1" ]]; then
   echo "Tag $TAG already exists on this commit."
 else
   git var GIT_COMMITTER_IDENT >/dev/null 2>&1 ||
-    fail "git does not know who you are. Set user.name and user.email, then run: git tag -a $TAG -m \"CokacRemote Viewer $VERSION\""
-  git tag -a "$TAG" -m "CokacRemote Viewer $VERSION"
+    fail "git does not know who you are. Set user.name and user.email, then run: git tag -a $TAG -m \"TailRemote Viewer $VERSION\""
+  git tag -a "$TAG" -m "TailRemote Viewer $VERSION"
   echo "Tagged ${COMMIT:0:7} as $TAG"
 fi
 
@@ -215,5 +215,5 @@ echo "     open -R \"$DMG\" \"$SUMS\""
 if command -v gh >/dev/null 2>&1; then
   echo
   echo "Or, instead of steps 2 to 5:"
-  echo "     gh release create $TAG --repo kstost/cokactail-viewer --title \"$TITLE\" --notes-file \"$NOTES\" \"$DMG\" \"$SUMS\""
+  echo "     gh release create $TAG --repo raculus/tailremote-viewer --title \"$TITLE\" --notes-file \"$NOTES\" \"$DMG\" \"$SUMS\""
 fi

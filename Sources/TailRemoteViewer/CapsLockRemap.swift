@@ -20,7 +20,7 @@ final class CapsLockRemap: @unchecked Sendable {
 
     private let tool: String
     private let log: (String) -> Void
-    private let queue = DispatchQueue(label: "com.cokacdir.cokacremote.viewer.capslock", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.tailremote.viewer.capslock", qos: .userInitiated)
     // Touched only on the queue.
     private var helper: (process: Process, hold: FileHandle)?
 

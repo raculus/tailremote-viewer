@@ -75,12 +75,12 @@ if [[ -z "$NOTARY_PROFILE" ]] || ! _profile_works "$NOTARY_PROFILE"; then
       echo "Using the stored notarization profile '$NOTARY_PROFILE'."
       break
     fi
-  done < <(printf '%s\n' cokacremote-viewer-notary; _stored_profiles | grep -Fxv cokacremote-viewer-notary || true)
+  done < <(printf '%s\n' tailremote-viewer-notary; _stored_profiles | grep -Fxv tailremote-viewer-notary || true)
 fi
 
 if [[ -z "$NOTARY_PROFILE" ]]; then
   [[ -t 0 ]] || _signing_fail "no working notarization profile. Run scripts/make-dmg.sh in a terminal once so it can set one up, or set NOTARY_PROFILE."
-  NOTARY_PROFILE=cokacremote-viewer-notary
+  NOTARY_PROFILE=tailremote-viewer-notary
   echo "No stored notarization credentials were found; creating the profile '$NOTARY_PROFILE' for team $APPLE_TEAM_ID."
   echo "The password asked for next is an app-specific password from account.apple.com,"
   echo "not your Apple ID password."

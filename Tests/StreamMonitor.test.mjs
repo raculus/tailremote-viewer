@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-const swift = readFileSync(new URL('../Sources/CokacRemoteViewer/StreamMonitor.swift', import.meta.url), 'utf8');
+const swift = readFileSync(new URL('../Sources/TailRemoteViewer/StreamMonitor.swift', import.meta.url), 'utf8');
 const script = swift.split('#"""')[1].split('"""#')[0];
 
 function setup(rvfc = true) {

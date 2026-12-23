@@ -27,6 +27,7 @@ final class KeyCapture: @unchecked Sendable {
 
     enum Status {
         case needsPermission
+        case captureUnavailable
         case secureInputBlocked
         case armed
         case localScreen
@@ -47,10 +48,11 @@ final class KeyCapture: @unchecked Sendable {
     /// The app holding Secure Event Input, when it is not this one.
     private(set) var secureInputHolder: String?
     var tapInstalled: Bool { tap != nil }
+    var accessibilityTrusted: Bool { AXIsProcessTrusted() }
     /// The page shows the remote screen and this app is in front.
     var remoteInFront: Bool { appActive && remoteShowing }
 
-    private var router = KeyRouter()
+    private let router = KeyRouter()
     private let capsLockRemap = CapsLockRemap { Log.write($0) }
     private var appActive = false
     private var remoteShowing = false
@@ -70,7 +72,7 @@ final class KeyCapture: @unchecked Sendable {
     private static let auxControlButtonsSubtype: Int16 = 8 // NX_SUBTYPE_AUX_CONTROL_BUTTONS
 
     var status: Status {
-        if tap == nil { return .needsPermission }
+        if tap == nil { return accessibilityTrusted ? .captureUnavailable : .needsPermission }
         if armed { return secureInputBlocked ? .secureInputBlocked : .armed }
         if released { return .released }
         if appActive && viewerFocused && (!remoteShowing || suspendCount > 0) { return .localScreen }
@@ -416,37 +418,9 @@ final class KeyCapture: @unchecked Sendable {
     }
 
     private func send(_ forward: KeyRouter.Forward, flags: KeyRouter.Flags) {
-        guard let onForward else { return }
-        let entry = forward.entry
-        let shift = flags.contains(.shift)
-        let payload: [String: Any] = [
-            "type": forward.down ? "keydown" : "keyup",
-            "code": entry.code,
-            "key": shift ? (entry.shiftedKey ?? entry.key) : entry.key,
-            "keyCode": entry.legacyKeyCode,
-            "location": entry.location,
-            "repeat": forward.isRepeat,
-            "meta": flags.contains(.command),
-            "ctrl": flags.contains(.control),
-            "alt": flags.contains(.option),
-            "shift": shift,
-            "caps": flags.contains(.capsLock),
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else { return }
-        onForward(Self.dispatchFunction + "(" + json + ");")
+        guard let onForward, let script = KeyRouter.forwardJS(forward, flags: flags) else { return }
+        onForward(script)
     }
-
-    /// Dispatches the key on the viewer's stage (focusing it first, so the viewer's own
-    /// paste capture and focus checks behave exactly as for a typed key). The viewer reads
-    /// `code` and the modifier flags, so the synthetic event is equivalent to a real one.
-    private static let dispatchFunction =
-        "(function(p){var s=document.getElementById('stage'),a=document.activeElement,t;"
-        + "if(s){if(!(a&&s.contains(a))){try{s.focus({preventScroll:true});}catch(e){}a=document.activeElement;}"
-        + "t=(a&&s.contains(a))?a:s;}else{t=a||document.body;}if(!t)return;"
-        + "t.dispatchEvent(new KeyboardEvent(p.type,{code:p.code,key:p.key,keyCode:p.keyCode,which:p.keyCode,"
-        + "location:p.location,repeat:p.repeat,metaKey:p.meta,ctrlKey:p.ctrl,altKey:p.alt,shiftKey:p.shift,"
-        + "modifierCapsLock:p.caps,bubbles:true,cancelable:true,composed:true}));})"
 }
 
 private func keyCaptureTapCallback(
