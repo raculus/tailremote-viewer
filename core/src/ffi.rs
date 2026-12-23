@@ -71,20 +71,6 @@ pub unsafe extern "C" fn trv_normalize_url(raw: *const c_char) -> *mut c_char {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn trv_origin_string(raw: *const c_char) -> *mut c_char {
-    let Some(raw) = cstr_to_str(raw) else {
-        return ptr::null_mut();
-    };
-    let Ok(url) = Url::parse(raw) else {
-        return ptr::null_mut();
-    };
-    match config::origin_string(&url) {
-        Some(origin) => to_c_string(origin),
-        None => ptr::null_mut(),
-    }
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn trv_is_same_origin(a: *const c_char, b: *const c_char) -> bool {
     let (Some(a), Some(b)) = (cstr_to_str(a), cstr_to_str(b)) else {
         return false;
@@ -331,11 +317,6 @@ pub extern "C" fn trv_mac_router_modifier_is_down(
         Some(false) => 0,
         None => -1,
     }
-}
-
-#[no_mangle]
-pub extern "C" fn trv_dispatch_function() -> *mut c_char {
-    to_c_string(scripts::DISPATCH_FUNCTION.to_string())
 }
 
 #[no_mangle]

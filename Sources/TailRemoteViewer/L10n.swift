@@ -55,11 +55,11 @@ enum AppLanguage {
         return CoreBridge.takeString(trv_detect_language()) ?? defaultCode
     }
 
-    static func string(_ section: String, _ key: String, default fallbackText: String = "") -> String {
+    static func string(_ section: String, _ key: String) -> String {
         current.withCString { code in
             section.withCString { sec in
                 key.withCString { k in
-                    CoreBridge.takeString(trv_locale_string(code, sec, k)) ?? fallbackText
+                    CoreBridge.takeString(trv_locale_string(code, sec, k)) ?? ""
                 }
             }
         }
@@ -67,8 +67,8 @@ enum AppLanguage {
 }
 
 enum L10n {
-    private static func s(_ section: String, _ key: String, _ fallback: String) -> String {
-        AppLanguage.string(section, key, default: fallback)
+    private static func s(_ section: String, _ key: String) -> String {
+        AppLanguage.string(section, key)
     }
 
     private static func fmt(_ template: String, _ vars: [String: String]) -> String {
@@ -80,86 +80,71 @@ enum L10n {
     }
 
     // Permission gate
-    static var permissionTitle: String { s("macos", "permissionTitle", "Accessibility Permission Required") }
-    static var permissionMessage: String {
-        s("macos", "permissionMessage",
-          "This app uses Accessibility permission to send every key to the remote computer. It will not connect to a host without this permission.\n\nEnable “TailRemote Viewer” in System Settings → Privacy & Security → Accessibility to continue automatically.")
-    }
-    static var openSystemSettings: String { s("macos", "openSystemSettings", "Open System Settings") }
-    static var quit: String { s("macos", "quit", "Quit") }
+    static var permissionTitle: String { s("macos", "permissionTitle") }
+    static var permissionMessage: String { s("macos", "permissionMessage") }
+    static var openSystemSettings: String { s("macos", "openSystemSettings") }
+    static var quit: String { s("macos", "quit") }
 
     // App menu
-    static var aboutApp: String { s("menu", "about", "About TailRemote Viewer") }
+    static var aboutApp: String { s("menu", "about") }
     static func returnToMac(_ chord: String) -> String {
-        fmt(s("macos", "returnChord", "Return to Mac: {chord}"), ["chord": chord])
+        fmt(s("macos", "returnChord"), ["chord": chord])
     }
-    static var grantAccessibility: String { s("macos", "grantAccessibility", "Allow Accessibility…") }
-    static var hideApp: String { s("macos", "hideApp", "Hide TailRemote Viewer") }
-    static var quitApp: String { s("macos", "quitApp", "Quit TailRemote Viewer") }
+    static var grantAccessibility: String { s("macos", "grantAccessibility") }
+    static var hideApp: String { s("macos", "hideApp") }
+    static var quitApp: String { s("macos", "quitApp") }
 
     // Connection menu
-    static var menuConnection: String { s("menu", "connection", "Connection") }
-    static var connectToHostMenu: String { s("menu", "connect", "Connect to Host…") }
-    static var disconnectMenu: String { s("menu", "disconnect", "Disconnect") }
-    static var reload: String { s("menu", "reload", "Reload") }
+    static var menuConnection: String { s("menu", "connection") }
+    static var connectToHostMenu: String { s("menu", "connect") }
+    static var disconnectMenu: String { s("menu", "disconnect") }
+    static var reload: String { s("menu", "reload") }
 
     // Edit menu
-    static var menuEdit: String { s("menu", "edit", "Edit") }
-    static var undo: String { s("menu", "undo", "Undo") }
-    static var redo: String { s("menu", "redo", "Redo") }
-    static var cut: String { s("menu", "cut", "Cut") }
-    static var copy: String { s("menu", "copy", "Copy") }
-    static var paste: String { s("menu", "paste", "Paste") }
-    static var selectAll: String { s("menu", "selectAll", "Select All") }
+    static var menuEdit: String { s("menu", "edit") }
+    static var undo: String { s("menu", "undo") }
+    static var redo: String { s("menu", "redo") }
+    static var cut: String { s("menu", "cut") }
+    static var copy: String { s("menu", "copy") }
+    static var paste: String { s("menu", "paste") }
+    static var selectAll: String { s("menu", "selectAll") }
 
     // View menu
-    static var menuView: String { s("menu", "view", "View") }
-    static var refreshVideo: String { s("menu", "refreshVideo", "Refresh Video") }
-    static var fullScreen: String { s("menu", "fullScreen", "Full Screen") }
+    static var menuView: String { s("menu", "view") }
+    static var refreshVideo: String { s("menu", "refreshVideo") }
+    static var fullScreen: String { s("menu", "fullScreen") }
 
     // Language menu
-    static var menuLanguage: String { s("menu", "language", "Language") }
-    static var systemDefaultLanguage: String {
-        s("macos", "systemDefaultLanguage", "System Default")
-    }
+    static var menuLanguage: String { s("menu", "language") }
+    static var systemDefaultLanguage: String { s("macos", "systemDefaultLanguage") }
 
     // Window menu
-    static var menuWindow: String { s("menu", "window", "Window") }
-    static var minimize: String { s("menu", "minimize", "Minimize") }
+    static var menuWindow: String { s("menu", "window") }
+    static var minimize: String { s("menu", "minimize") }
 
     // Capture status subtitles
-    static var needsPermissionSubtitle: String {
-        s("macos", "needsPermissionSubtitle", "⚠︎ Accessibility permission required — enable it to connect")
-    }
-    static var captureUnavailableSubtitle: String {
-        s("macos", "captureUnavailableSubtitle",
-          "⚠︎ Accessibility is enabled, but keyboard capture did not start — quit and reopen the app")
-    }
-    static var otherApp: String { s("macos", "otherApp", "Another app") }
+    static var needsPermissionSubtitle: String { s("macos", "needsPermissionSubtitle") }
+    static var captureUnavailableSubtitle: String { s("macos", "captureUnavailableSubtitle") }
+    static var otherApp: String { s("macos", "otherApp") }
     static func secureInputSubtitle(_ holder: String) -> String {
-        fmt(s("macos", "secureInputSubtitle", "⚠︎ {holder} has Secure Event Input enabled — global shortcuts on this Mac may take precedence"),
-            ["holder": holder])
+        fmt(s("macos", "secureInputSubtitle"), ["holder": holder])
     }
 
     // Connect dialog
-    static var connectDialogTitle: String { s("macos", "connectDialogTitle", "Connect to TailRemote Host") }
-    static var connectDialogMessage: String {
-        s("macos", "connectDialogMessage", "Enter the host address.\nExample: device.your-tailnet.ts.net (:7443 is used if omitted)")
-    }
-    static var connectButton: String { s("dialog", "connect", "Connect") }
-    static var cancelButton: String { s("dialog", "cancel", "Cancel") }
-    static var okButton: String { s("dialog", "ok", "OK") }
-    static var invalidAddressTitle: String { s("dialog", "invalidAddressTitle", "Could Not Parse Address") }
+    static var connectDialogTitle: String { s("macos", "connectDialogTitle") }
+    static var connectDialogMessage: String { s("macos", "connectDialogMessage") }
+    static var connectButton: String { s("dialog", "connect") }
+    static var cancelButton: String { s("dialog", "cancel") }
+    static var okButton: String { s("dialog", "ok") }
+    static var invalidAddressTitle: String { s("dialog", "invalidAddressTitle") }
     static func invalidAddress(_ raw: String) -> String {
-        fmt(s("dialog", "invalidAddress", "Could not parse address: {raw}"), ["raw": raw])
+        fmt(s("dialog", "invalidAddress"), ["raw": raw])
     }
 
     // Errors
-    static var processTerminatedMessage: String {
-        s("dialog", "processExitedRepeatedly", "The process displaying the page terminated repeatedly.")
-    }
-    static var loadErrorTitle: String { s("dialog", "loadErrorTitle", "Could Not Connect to Host") }
-    static var retryButton: String { s("dialog", "retry", "Retry") }
-    static var anotherAddressButton: String { s("dialog", "anotherAddress", "Another Address…") }
-    static var closeButton: String { s("dialog", "close", "Close") }
+    static var processTerminatedMessage: String { s("dialog", "processExitedRepeatedly") }
+    static var loadErrorTitle: String { s("dialog", "loadErrorTitle") }
+    static var retryButton: String { s("dialog", "retry") }
+    static var anotherAddressButton: String { s("dialog", "anotherAddress") }
+    static var closeButton: String { s("dialog", "close") }
 }

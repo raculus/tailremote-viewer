@@ -21,7 +21,6 @@ char *trv_log_path(void);
 
 /* URL & origin */
 char *trv_normalize_url(const char *raw);
-char *trv_origin_string(const char *raw);
 bool trv_is_same_origin(const char *a, const char *b);
 
 /* Localization */
@@ -32,7 +31,6 @@ char *trv_locale_json(const char *code);
 char *trv_locale_string(const char *code, const char *section, const char *key);
 
 /* Shared viewer JS snippets */
-char *trv_dispatch_function(void);
 char *trv_focus_login_script(void);
 char *trv_blur_login_script(void);
 
