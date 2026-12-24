@@ -12,15 +12,19 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use url::Url;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
+    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
+    ICoreWebView2AcceleratorKeyPressedEventArgs, ICoreWebView2Controller,
     ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment,
     ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2ProcessFailedEventArgs,
     ICoreWebView2Settings3, ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2_4,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_PHYSICAL_KEY_STATUS,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
 };
 use webview2_com::{
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DownloadStartingEventHandler, ExecuteScriptCompletedHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
@@ -45,7 +49,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_CONTROL, VK_F11, VK_V,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -431,15 +435,25 @@ fn set_language(app: &Rc<RefCell<AppState>>, code: &str) {
 }
 
 fn enter_launcher_mode(app: &Rc<RefCell<AppState>>, error: Option<String>) {
-    let (hwnd, wv) = {
+    let (hwnd, wv, was_fullscreen, saved_ex_style) = {
         let mut s = app.borrow_mut();
+        let was_fs = s.fullscreen;
+        let ex_style = s.saved_ex_style;
         s.launcher_mode = true;
         s.fullscreen = false;
         s.login_showing = false;
         s.last_error = error;
-        (s.hwnd, s.webview.clone())
+        (s.hwnd, s.webview.clone(), was_fs, ex_style)
     };
     key_capture::set_remote_showing(false);
+    if was_fullscreen {
+        if let Some(ref wv) = wv {
+            exit_html_fullscreen(wv);
+        }
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, saved_ex_style);
+        }
+    }
     unsafe {
         let _ = SetMenu(hwnd, HMENU::default());
         SetWindowLongPtrW(
@@ -538,19 +552,40 @@ fn resize_webview(state: &AppState) {
     }
 }
 
-fn toggle_fullscreen(app: &Rc<RefCell<AppState>>) {
-    let (hwnd, menu, was_fullscreen, saved_style, saved_ex_style, saved_rect) = {
+fn exit_html_fullscreen(wv: &ICoreWebView2) {
+    let mut contains = windows::Win32::Foundation::BOOL(0);
+    unsafe {
+        let _ = wv.ContainsFullScreenElement(&mut contains);
+    }
+    if contains.as_bool() {
+        let script = to_wide_null(
+            "if(document.fullscreenElement&&document.exitFullscreen){document.exitFullscreen().catch(function(){});}",
+        );
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = wv.ExecuteScript(PCWSTR(script.as_ptr()), &handler);
+        }
+    }
+}
+
+fn set_fullscreen(app: &Rc<RefCell<AppState>>, enter: bool) {
+    let (hwnd, menu, launcher_mode, was_fullscreen, saved_style, saved_ex_style, saved_rect, wv) = {
         let s = app.borrow();
         (
             s.hwnd,
             s.menu,
+            s.launcher_mode,
             s.fullscreen,
             s.saved_style,
             s.saved_ex_style,
             s.saved_rect,
+            s.webview.clone(),
         )
     };
-    if !was_fullscreen {
+    if was_fullscreen == enter || (enter && launcher_mode) {
+        return;
+    }
+    if enter {
         let mut rect = RECT::default();
         unsafe {
             let _ = GetWindowRect(hwnd, &mut rect);
@@ -590,7 +625,9 @@ fn toggle_fullscreen(app: &Rc<RefCell<AppState>>) {
         unsafe {
             SetWindowLongPtrW(hwnd, GWL_STYLE, saved_style);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, saved_ex_style);
-            let _ = SetMenu(hwnd, menu);
+            if !launcher_mode {
+                let _ = SetMenu(hwnd, menu);
+            }
             let _ = SetWindowPos(
                 hwnd,
                 HWND::default(),
@@ -602,10 +639,18 @@ fn toggle_fullscreen(app: &Rc<RefCell<AppState>>) {
             );
             log::write("exited fullscreen");
         }
+        if let Some(ref wv) = wv {
+            exit_html_fullscreen(wv);
+        }
     }
     if let Ok(s) = app.try_borrow() {
         resize_webview(&s);
     }
+}
+
+fn toggle_fullscreen(app: &Rc<RefCell<AppState>>) {
+    let currently_fullscreen = app.borrow().fullscreen;
+    set_fullscreen(app, !currently_fullscreen);
 }
 
 fn build_menu(loc: &i18n::Locale) -> HMENU {
@@ -1011,6 +1056,72 @@ fn setup_webview(app: Rc<RefCell<AppState>>) {
                         }
                     }
 
+                    // ContainsFullScreenElementChanged: sync HTML element fullscreen with window fullscreen
+                    {
+                        let app_cb = app_for_ctrl.clone();
+                        let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                            move |sender: Option<ICoreWebView2>, _| {
+                                let Some(sender) = sender else {
+                                    return Ok(());
+                                };
+                                let mut contains = windows::Win32::Foundation::BOOL(0);
+                                unsafe {
+                                    let _ = sender.ContainsFullScreenElement(&mut contains);
+                                }
+                                let in_launcher = app_cb.borrow().launcher_mode;
+                                if !in_launcher {
+                                    let enter = contains.as_bool();
+                                    log::write(&format!(
+                                        "webview fullscreen element changed: {enter}"
+                                    ));
+                                    set_fullscreen(&app_cb, enter);
+                                }
+                                Ok(())
+                            },
+                        ));
+                        let mut token = Default::default();
+                        unsafe {
+                            let _ = wv.add_ContainsFullScreenElementChanged(&handler, &mut token);
+                        }
+                    }
+
+                    // AcceleratorKeyPressed: handle F11 to toggle fullscreen when keyboard is not captured
+                    {
+                        let app_cb = app_for_ctrl.clone();
+                        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(
+                            move |_, args: Option<ICoreWebView2AcceleratorKeyPressedEventArgs>| {
+                                let Some(args) = args else {
+                                    return Ok(());
+                                };
+                                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                                let mut vk = 0u32;
+                                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                                unsafe {
+                                    let _ = args.KeyEventKind(&mut kind);
+                                    let _ = args.VirtualKey(&mut vk);
+                                    let _ = args.PhysicalKeyStatus(&mut status);
+                                }
+                                let is_down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                                    || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+                                if is_down
+                                    && !status.WasKeyDown.as_bool()
+                                    && vk == VK_F11.0 as u32
+                                    && !app_cb.borrow().launcher_mode
+                                {
+                                    toggle_fullscreen(&app_cb);
+                                    unsafe {
+                                        let _ = args.SetHandled(true);
+                                    }
+                                }
+                                Ok(())
+                            },
+                        ));
+                        let mut token = Default::default();
+                        unsafe {
+                            let _ = ctrl.add_AcceleratorKeyPressed(&handler, &mut token);
+                        }
+                    }
+
                     // WebMessageReceived
                     {
                         let app_cb = app_for_ctrl.clone();
@@ -1344,7 +1455,13 @@ unsafe extern "system" fn wnd_proc(
                             send_native_paste();
                         }
                         key_capture::CaptureAction::ReleaseToWindows => {
-                            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                            let is_fullscreen = app.borrow().fullscreen;
+                            if is_fullscreen {
+                                log::write("release chord in fullscreen: exiting fullscreen");
+                                set_fullscreen(app, false);
+                            } else {
+                                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                            }
                         }
                     }
                 }
@@ -1432,7 +1549,13 @@ unsafe extern "system" fn wnd_proc(
             return LRESULT(0);
         }
         WM_CLOSE => {
-            let _ = DestroyWindow(hwnd);
+            let in_launcher = with_app(|app| app.borrow().launcher_mode).unwrap_or(true);
+            if in_launcher {
+                let _ = DestroyWindow(hwnd);
+            } else {
+                log::write("viewer window closed: returning to launcher");
+                with_app(|app| enter_launcher_mode(app, None));
+            }
             return LRESULT(0);
         }
         WM_DESTROY => {
